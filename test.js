@@ -3,11 +3,13 @@ const fs=require('fs'),path=require('path'),http=require('http'),pw=require('pla
 const [,,mode='partie',eng='chromium',port='8898',live]=process.argv,P=+port,OUT=process.env.OUT||'.';
 const base=live||`http://127.0.0.1:${P}/`;
 if(!live){
- const aedes=require('aedes')(),WS=require('ws');
+ const Aedes=require('aedes'),WS=require('ws');
  http.createServer((q,r)=>{const f=q.url.split('?')[0].slice(1)||'index.html';if(!fs.existsSync(path.join(__dirname,f))){r.statusCode=404;return r.end()}
-  let b=fs.readFileSync(path.join(__dirname,f));if(f==='index.html')b=b.toString().replace(/const BROKERS=.*/,`const BROKERS=['ws://127.0.0.1:${P+1}','ws://127.0.0.1:9'];`);
+  let b=fs.readFileSync(path.join(__dirname,f));if(f==='index.html')b=b.toString().replace(/const BROKERS=.*/,`const BROKERS=['ws://127.0.0.1:${P+1}','ws://127.0.0.1:${P+2}'];`);
   r.setHeader('content-type',f.endsWith('.js')?'text/javascript':'text/html');r.end(b)}).listen(P);
- const b=http.createServer().listen(P+1);new WS.Server({server:b}).on('connection',c=>aedes.handle(WS.createWebSocketStream(c)));
+ // deux relais, dont un lent : les messages arrivent en double et en retard, comme en vrai
+ for(const [port,lag] of [[P+1,0],[P+2,1500]]){const a=Aedes({authorizePublish:(c,m,cb)=>lag?setTimeout(cb,lag,null):cb(null)}),s=http.createServer().listen(port);
+  new WS.Server({server:s}).on('connection',c=>{const d=WS.createWebSocketStream(c);d.on('error',()=>{});a.handle(d)})}
 }
 const errs=[],ok=(n,v)=>{console.log(v?'OK ':'RATE',n);if(!v)errs.push(n)};
 let br;const ctxs=[];
@@ -64,8 +66,8 @@ async function salon(){
  await ctxs[1].setOffline(true);await a.waitForTimeout(1500);await ctxs[1].setOffline(false);
  await click(h,'peek');await click(h,'seen');await click(h,'force');await a.waitForSelector('text=/On écoute|À toi de parler/',{timeout:30000});ok('invité resynchronisé après coupure',true);
  // retirer un joueur en partie, puis retour en retardataire
- await click(h,'menu');await h.click('.score [data-a=drop]');await a.waitForSelector('text=retiré');
- await join(a,code,'Léa');await a.waitForTimeout(300);await a.reload();if(await a.$('#name'))await click(a,'join');await a.waitForSelector('text=Partie en cours');ok('retiré puis revenu en spectateur',true);
+ await click(h,'menu');await h.click('.score [data-a=drop]');await a.waitForSelector('text=retiré');await a.goto('about:blank');
+ await join(a,code,'Léa');const vu='text=/Partie en cours|Classement/';await a.waitForSelector(vu);await a.waitForTimeout(4000);await a.waitForSelector(vu,{timeout:1000});ok('retiré puis revenu en spectateur',true);
 }
 setTimeout(()=>{console.log('TROP LONG');process.exit(1)},live?110000:80000);
 (async()=>{br=await pw[eng].launch();await({partie,absent,salon})[mode]();console.log(errs.length?'ERREURS '+errs.join('\n'):'TOUT EST BON');process.exit(errs.length?1:0)})().catch(e=>{console.log('PLANTAGE',e.message,errs);process.exit(1)});

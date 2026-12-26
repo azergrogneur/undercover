@@ -144,9 +144,10 @@ function status(){clearTimeout(netT);const ok=!links.length||links.some(l=>l.con
   if(!ok)netT=setTimeout(()=>{net.textContent='Connexion en cours…';net.hidden=false},1500);
   else if(!S&&V&&code&&Date.now()-lastHost>13000){net.textContent='Partie en pause : le téléphone de '+(V.players.find(p=>p.host)||{name:'l\'hôte'}).name+' est en veille ou sur une autre appli.';net.hidden=false}
   else net.hidden=true}
-const hello=()=>send('h',{t:'hi',pid:me.pid,name:me.name,av:me.av,seq:V?V.seq:0,join:screen==='joining'});
+const hello=()=>send('h',{t:'hi',pid:me.pid,name:me.name,av:me.av,seq:V?V.seq:0,join:screen==='joining',j:joinAt});
 function get(m){
   lastHost=Date.now();
+  if(m.kick&&m.j!==joinAt)return;   // renvoi en retard, d'avant mon retour
   if(m.kick){leave('L\'hôte t\'a retiré du salon.');return}
   if(!m.seq||(V&&m.seq<=V.seq)){status();return}
   V=m;screen='game';save('uc-room',{code,at:Date.now()});
@@ -197,18 +198,20 @@ function hostGet(m){
   if(!m||typeof m.pid!=='string')return;
   let p=S.players.find(q=>q.pid===m.pid);seen[m.pid]=Date.now();
   if(m.t==='hi'){
+    // j = heure d'arrivée du joueur : on ignore les messages en double d'une visite précédente
+    if(p){if((m.j||0)<(p.j||0))return;p.j=m.j}
     if(!p){
       if(!m.join&&!(S.kicked||[]).includes(m.pid))return;   // message en double de quelqu'un qui vient de partir
-      if(m.join)S.kicked=(S.kicked||[]).filter(x=>x!==m.pid);
-      if((S.kicked||[]).includes(m.pid)){send('p/'+m.pid,{kick:1});return}
+      const old=(S.gone||{})[m.pid];if(m.join&&!(m.j<=old))S.kicked=(S.kicked||[]).filter(x=>x!==m.pid);else if(m.join&&old)return;
+      if((S.kicked||[]).includes(m.pid)){if(!m.join)send('p/'+m.pid,{kick:1,j:m.j});return}
       if(S.players.length>=16)return;
       let name=String(m.name||'Cousin').trim().slice(0,14)||'Cousin',n=2;const b=name;
       while(S.players.some(q=>q.name.toLowerCase()===name.toLowerCase()))name=b+' '+n++;
-      S.players.push({pid:m.pid,id:'j'+(++S.n),name,av:m.av|0,pts:0,on:true});tune();sync();return}
+      S.players.push({pid:m.pid,id:'j'+(++S.n),name,av:m.av|0,pts:0,on:true,j:m.j});tune();sync();return}
     if(!p.on){p.on=true;sync();return}
     send('p/'+p.pid,(m.seq||0)<S.seq?view(p):{ok:1});
     return}
-  if(m.t==='bye'){if(p&&S.phase==='lobby'&&p.pid!==me.pid){S.players=S.players.filter(q=>q!==p);tune();sync()}return}
+  if(m.t==='bye'){if(p&&S.phase==='lobby'&&p.pid!==me.pid&&m.j===p.j){(S.gone=S.gone||{})[p.pid]=p.j;S.players=S.players.filter(q=>q!==p);tune();sync()}return}
   if(m.t!=='act'||!p||m.step!==S.step||!p.role)return;
   if(m.a==='seen'&&S.phase==='reveal'){if(S.ready[p.id])return;S.ready[p.id]=1;if(living().every(q=>S.ready[q.id]))talk();sync()}
   else if(m.a==='said'&&S.phase==='clue'&&S.order[S.turn]===p.id){nextTalk();sync()}
@@ -264,7 +267,7 @@ function toLobby(){for(const p of S.players){p.role=null;p.alive=false}tune();ph
 function drop(id){
   const p=P(id);if(!p||p.pid===me.pid)return;
   const playing=!['lobby','end'].includes(S.phase)&&p.alive,cur=S.order[S.turn]===id;
-  S.kicked=[...(S.kicked||[]),p.pid];send('p/'+p.pid,{kick:1});
+  S.kicked=[...(S.kicked||[]),p.pid];(S.gone=S.gone||{})[p.pid]=p.j;send('p/'+p.pid,{kick:1,j:p.j});
   const at=S.order.indexOf(id);S.players=S.players.filter(q=>q!==p);S.order=S.order.filter(x=>x!==id);
   delete S.votes[id];for(const k in S.votes)if(S.votes[k]===id)delete S.votes[k];
   if(S.tied){S.tied=S.tied.filter(x=>x!==id);if(S.tied.length<2)S.tied=null}
@@ -294,8 +297,8 @@ function join(){
   err='';S=null;V=null;lastHost=joinAt=Date.now();screen='joining';setUrl('#'+code);connect();render();wake();
 }
 function leave(msg){
-  if(S){for(const p of S.players)if(p.pid!==me.pid)send('p/'+p.pid,{kick:1})}
-  else if(code&&!msg)send('h',{t:'bye',pid:me.pid});
+  if(S){for(const p of S.players)if(p.pid!==me.pid)send('p/'+p.pid,{kick:1,j:p.j})}
+  else if(code&&!msg)send('h',{t:'bye',pid:me.pid,j:joinAt});
   const l=links;links=[];setTimeout(()=>l.forEach(x=>x.end(true)),300);
   S=V=pend=null;code='';screen='home';err=msg||'';save('uc-host',null);save('uc-room',null);setUrl(location.pathname+location.search);net.hidden=true;render();
 }
