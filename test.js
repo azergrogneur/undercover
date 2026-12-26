@@ -1,4 +1,4 @@
-// node test.js <partie|absent|salon|robots> [chromium|webkit] [port] [adresse en ligne]   (voir README)
+// node test.js <partie|absent|salon|robots|codenames|loup|artiste> [chromium|webkit] [port] [adresse en ligne]   (voir README)
 const fs=require('fs'),path=require('path'),http=require('http'),pw=require('playwright');
 const [,,mode='partie',eng='chromium',port='8898',live]=process.argv,P=+port,OUT=process.env.OUT||'.';
 const base=live||`http://127.0.0.1:${P}/`;
@@ -8,9 +8,15 @@ if(!live){
   let b=fs.readFileSync(path.join(__dirname,f));if(f==='index.html')b=b.toString().replace(/const BROKERS=.*/,`const BROKERS=['ws://127.0.0.1:${P+1}','ws://127.0.0.1:${P+2}'];`);
   r.setHeader('content-type',f.endsWith('.js')?'text/javascript':'text/html');r.end(b)}).listen(P);
  // deux relais, dont un lent : les messages arrivent en double et en retard, comme en vrai
- for(const [port,lag] of [[P+1,0],[P+2,1500]]){const a=Aedes({authorizePublish:(c,m,cb)=>lag?setTimeout(cb,lag,null):cb(null)}),s=http.createServer().listen(port);
+ for(const [port,lag] of [[P+1,0],[P+2,1500]]){const a=Aedes({authorizePublish:(c,m,cb)=>lag?setTimeout(cb,lag,null):cb(null)});if(!lag)a.on('publish',m=>{if(/\/p\//.test(m.topic))spy(JSON.parse(m.payload))});const s=http.createServer().listen(port);
   new WS.Server({server:s}).on('connection',c=>{const d=WS.createWebSocketStream(c);d.on('error',()=>{});a.handle(d)})}
 }
+// Vérifie que personne ne reçoit un secret qui n'est pas pour lui
+let spied=0;
+function spy(v){const g=v.g;if(!g||v.phase==='end')return;spied++;const me=v.me.id,bad=t=>{if(!errs.includes('FUITE '+t))errs.push('FUITE '+t)};
+ if(v.game==='codenames'&&g.col&&g.chief[g.team[me]]!==me&&g.col.some((c,i)=>c&&!g.shown[i]))bad('couleurs');
+ if(v.game==='artiste'&&(g.fk&&g.word||!g.fk&&g.fake&&v.phase!=='faguess'))bad('faux artiste');
+ if(v.game==='loup'&&(v.players.some(p=>p.alive&&p.role)||g.pack&&g.role!=='lg'||g.seer&&g.role!=='vo'||g.victim&&g.role!=='so'))bad('cartes')}
 const errs=[],ok=(n,v)=>{console.log(v?'OK ':'RATE',n);if(!v)errs.push(n)};
 let br;const ctxs=[];
 async function phone(i){const c=await br.newContext({viewport:{width:375,height:720},hasTouch:true});ctxs.push(c);if(!live)await c.route(/googleapis|gstatic/,r=>r.abort());
@@ -81,5 +87,34 @@ async function robots(){
   ok('manche '+m+' seul contre deux robots',/Classement/.test(await T(h)));
  }
 }
+// Joue au hasard à un des autres jeux : 3 téléphones et des robots
+async function jeu(k){
+ const pg=await Promise.all([0,1,2].map(phone)),h=pg[0],code=await host(h);
+ for(let i=1;i<3;i++){await join(pg[i],code,['','Léa','Zoé'][i]);await pg[i].waitForSelector('.code')}
+ await h.click('[data-a=game][data-v='+k+']');const bots=k==='loup'?5:1;for(let i=0;i<bots;i++)await click(h,'bot');await h.waitForSelector('text='+(3+bots)+' joueurs');await shot(h,'salon',{fullPage:true});
+ const done=new Set(),snap=async(p,n)=>{if(!done.has(n)){done.add(n);await shot(p,n)}};
+ for(let m=1;m<=(live?1:3);m++){
+  await h.click('[data-a=start]');
+  for(let g=0;g<400;g++){
+   if(await h.$('h2:text("Classement")'))break;
+   if(m===2&&g===6){await pg[1].reload();await pg[1].waitForSelector('text=Manche 2');await h.reload();await h.waitForSelector('text=Manche 2');ok('rechargements en pleine partie',true)}
+   for(const p of pg){
+    const title=await p.evaluate(()=>(document.querySelector('h2')||{}).textContent||'');if(m===1)await snap(p,title.replace(/[^a-zA-Zéèà ]/g,'').trim().slice(0,28).replace(/ /g,'_'));
+    const paper=await p.$('#paper');if(paper&&!await p.$('[data-a=stroke]')){const b=await paper.boundingBox();if(b){const r=()=>.15+Math.random()*.7;await p.mouse.move(b.x+b.width*r(),b.y+b.height*r());await p.mouse.down();for(let i=0;i<4;i++)await p.mouse.move(b.x+b.width*r(),b.y+b.height*r(),{steps:4});await p.mouse.up();if(m===1)await snap(p,'mon_trait')}}
+    for(const id of ['clue','guess'])if(await p.$('#'+id)){await p.fill('#'+id,'essai',{timeout:700}).catch(()=>{});await p.click('[data-a='+id+']',{timeout:700}).catch(()=>{})}
+    if(/Ta carte secrète|Ton mot à dessiner/.test(title)&&!await p.$('[data-do=seen]'))await p.click('[data-a=peek]',{timeout:700}).catch(()=>{});
+    const sel=await p.$$('main [data-k=sel]');if(sel.length)await sel[Math.floor(Math.random()*sel.length)].click({timeout:700}).catch(()=>{});
+    const b=await p.$$('footer [data-a=do]:not([data-do=mix]),footer [data-a=stroke]');if(b.length)await b[Math.floor(Math.random()*b.length)].click({timeout:700}).catch(()=>{});
+   }
+   await h.waitForTimeout(60);
+  }
+  await Promise.all(pg.map(p=>p.waitForSelector('text=Classement')));ok('manche '+m+' : '+await h.textContent('h1'),true);if(m===1)await shot(pg[1],'fin',{fullPage:true});
+ }
+ for(const p of pg)if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth))ok('pas de débordement',false);
+ // départ d'un joueur en pleine partie, puis passage forcé jusqu'à la fin ou au salon
+ if(!live){await h.click('[data-a=start]');await click(h,'menu');await h.click('.score [data-a=drop]');await pg[1].waitForSelector('text=retiré');
+  for(let i=0;i<40;i++){const t=await T(h);if(/Classement|À quoi on joue/.test(t))break;if(await h.$('[data-a=skip]'))await h.click('[data-a=skip]',{timeout:700}).catch(()=>{});else await h.click('[data-a=menu]',{timeout:700}).catch(()=>{});await h.waitForTimeout(50)}
+  ok('joueur retiré et étapes débloquées par l\'hôte',/Manche|Classement|À quoi on joue/.test(await T(h)));ok('secrets vérifiés sur '+spied+' messages',spied>10)}
+}
 setTimeout(()=>{console.log('TROP LONG');process.exit(1)},live?110000:80000);
-(async()=>{br=await pw[eng].launch();await({partie,absent,salon,robots})[mode]();console.log(errs.length?'ERREURS '+errs.join('\n'):'TOUT EST BON');process.exit(errs.length?1:0)})().catch(e=>{console.log('PLANTAGE',e.message,errs);process.exit(1)});
+(async()=>{br=await pw[eng].launch();await({partie,absent,salon,robots,codenames:()=>jeu('codenames'),loup:()=>jeu('loup'),artiste:()=>jeu('artiste')})[mode]();console.log(errs.length?'ERREURS '+errs.join('\n'):'TOUT EST BON');process.exit(errs.length?1:0)})().catch(async e=>{console.log('PLANTAGE',e.message,errs);for(const c of ctxs)for(const p of c.pages())console.log('ECRAN',(await T(p).catch(()=>'?')).replace(/\s+/g,' ').slice(0,300));process.exit(1)});
