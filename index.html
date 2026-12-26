@@ -161,10 +161,10 @@ function act(a,v){
 }
 setInterval(()=>{
   if(!code)return;
-  if(S){seen[me.pid]=Date.now();let ch=false;for(const p of S.players){const on=Date.now()-(seen[p.pid]||0)<13000;if(on!==p.on){p.on=on;ch=true}}if(ch)sync()}
+  if(S){seen[me.pid]=Date.now();for(const p of S.players)if(p.bot)seen[p.pid]=Date.now();let ch=false;for(const p of S.players){const on=Date.now()-(seen[p.pid]||0)<13000;if(on!==p.on){p.on=on;ch=true}}if(ch)sync()}
   else{hello();if(pend)send('h',pend);status();if(screen==='joining')render()}
   // Plus aucun message alors qu'on devrait en recevoir : la connexion est sans doute morte, on la refait.
-  const t=Date.now();if((!S||S.players.length>1)&&t-lastMsg>16000&&t-lastConn>20000)connect();
+  const t=Date.now();if((!S||S.players.some(p=>!p.bot&&p.pid!==me.pid))&&t-lastMsg>16000&&t-lastConn>20000)connect();
 },3000);
 /* Au retour sur la page, les connexions gardées par le téléphone sont souvent mortes sans le dire : on les refait. */
 let hidAt=0;
@@ -182,14 +182,30 @@ const maxInf=n=>Math.max(1,Math.floor((n-1)/2));
 function phase(p){S.phase=p;S.step++}
 function sync(){
   S.seq=Math.max((S.seq||0)+1,Date.now());save('uc-host',{S,at:Date.now()});
-  for(const p of S.players){const v=view(p);if(p.pid===me.pid){V=v;screen='game'}else send('p/'+p.pid,v)}
-  render();
+  for(const p of S.players){const v=view(p);if(p.pid===me.pid){V=v;screen='game'}else if(!p.bot)send('p/'+p.pid,v)}
+  render();if(!botT)botT=setTimeout(botPlay,S.phase==='clue'?2500:900);
+}
+/* Robots : des joueurs simulés par le téléphone de l'hôte, pour essayer le jeu seul. Un coup à la fois. */
+let botT=0;
+function addBot(){
+  if(S.phase!=='lobby'||S.players.length>=16)return;
+  let n=1;while(S.players.some(p=>p.name==='Robot '+n))n++;
+  const pid='bot-'+uid();seen[pid]=Date.now();
+  S.players.push({pid,id:'j'+(++S.n),name:'Robot '+n,av:rnd(160),pts:0,on:true,bot:true});tune();sync();
+}
+function botPlay(){
+  botT=0;if(!S)return;
+  const go=(p,a,v)=>hostGet({t:'act',pid:p.pid,a,v,step:S.step}),l=living().filter(p=>p.bot);let p;
+  if(S.phase==='reveal'&&(p=l.find(q=>!S.ready[q.id])))go(p,'seen');
+  else if(S.phase==='clue'&&(p=l.find(q=>q.id===S.order[S.turn])))go(p,'said');
+  else if(S.phase==='vote'&&(p=l.find(q=>!S.votes[q.id]))){const c=living().filter(q=>q!==p&&(!S.tied||S.tied.includes(q.id)));if(c.length)go(p,'vote',c[rnd(c.length)].id)}
+  else if(S.phase==='guess'&&(p=P(S.res.out))&&p.bot)go(p,'guess',mix(Object.values(WORDS).flat())[0][0]);
 }
 function view(p){
   const end=S.phase==='end',inG=S.phase!=='lobby';
   return{seq:S.seq,step:S.step,phase:S.phase,manche:S.manche,tour:S.tour,cfg:S.cfg,auto:S.auto,
     me:{id:p.id,alive:!!p.alive,playing:!!p.role,white:p.role==='w',word:inG?(p.role==='c'?S.words[0]:p.role==='u'?S.words[1]:''):'',vote:S.votes[p.id]||null},
-    players:S.players.map(q=>({id:q.id,name:q.name,av:q.av,on:q.on,alive:!!q.alive,playing:!!q.role,pts:q.pts,host:q.pid===me.pid,
+    players:S.players.map(q=>({id:q.id,name:q.name,av:q.av,on:q.on,bot:!!q.bot,alive:!!q.alive,playing:!!q.role,pts:q.pts,host:q.pid===me.pid,
       role:q.role&&(end||!q.alive)?q.role:null,gain:end?q.gain:0,
       done:S.phase==='reveal'?!!S.ready[q.id]:S.phase==='vote'?!!S.votes[q.id]:false})),
     order:S.order,turn:S.turn,tied:S.tied,res:S.res,win:S.win,words:end?S.words:null}
@@ -336,6 +352,7 @@ function lobby(){
   ${h&&!ONLINE?'<p class="c"><b>Aperçu : les cousins ne peuvent pas rejoindre ce salon.</b> Le QR code apparaîtra une fois le jeu mis en ligne.</p>':h?qr()+'<button class="link" data-a="share">Envoyer le lien aux cousins</button>':''}
   <h2>${n} joueur${s(n)} dans le salon</h2>
   <div class="people">${V.players.map(p=>`<div style="position:relative">${card(p,{sub:p.host?'Hôte':p.on===false?'Hors ligne':p.pts?p.pts+' pts':''})}${h&&!p.host?`<button class="x" data-a="drop" data-v="${p.id}" aria-label="Retirer ${esc(p.name)}"><span>×</span></button>`:''}</div>`).join('')}</div>
+  ${h&&n<16?'<button class="link" data-a="bot">Ajouter un robot pour tester</button>':''}
   ${n<3?'':h?`<div style="display:grid;gap:10px">${st('u','Undercover')}${st('w','Mister White')}<p class="soft">${civ} Civils. ${n-1<2*(c.u+c.w)+0?'Maximum '+m+' infiltré'+s(m)+' à '+n+' joueurs.':''}</p></div>`:`<p class="soft">${civ} Civils, ${c.u} Undercover, ${c.w} Mister White</p>`}
   ${h?`<details id="d-th"><summary>Choisir des thèmes (facultatif)</summary><p class="soft" style="margin-bottom:12px">${c.themes.length?'Mots tirés seulement des thèmes choisis.':'Rien de choisi : tous les mots sont mélangés.'}</p><div class="chips" style="margin-bottom:16px">${Object.keys(WORDS).map(t=>`<button data-a="theme" data-v="${esc(t)}" aria-pressed="${c.themes.includes(t)}">${esc(t)}</button>`).join('')}</div></details>`:''}${RULES}
   <button class="link" data-a="quit">${h?'Fermer le salon':'Quitter le salon'}</button></main>
@@ -349,7 +366,7 @@ function reveal(){
 
 function clue(){
   const id=V.order[V.turn],p=find(id),mine=id===V.me.id,busy=pend&&pend.a==='said',nx=V.order[V.turn+1];
-  return `<main><div class="now"><div class="pop">${av(p.av).replace('class="av"','class="av" style="width:min(52vw,210px)"')}</div><h2>${mine?'À toi de parler !':'On écoute '+esc(p.name)}</h2><p class="soft">${mine?'Donne un indice à voix haute, un mot ou une courte phrase.':nx===V.me.id?'Prépare-toi, tu es juste après.':'Un indice à voix haute.'}</p></div>
+  return `<main><div class="now"><div class="pop">${av(p.av).replace('class="av"','class="av" style="width:min(52vw,210px)"')}</div><h2>${mine?'À toi de parler !':'On écoute '+esc(p.name)}</h2><p class="soft">${mine?'Donne un indice à voix haute, un mot ou une courte phrase.':nx===V.me.id?'Prépare-toi, tu es juste après.':p.bot?'Un robot ne parle pas : il passe son tour.':'Un indice à voix haute.'}</p></div>
   ${V.me.alive?secret(1):''}
   <div class="people">${V.order.map((x,i)=>card(find(x),{cls:(i===V.turn?'on':i<V.turn?'done':''),sub:i===V.turn?'Parle':''})).join('')}</div></main>
   <footer>${mine?(busy?wait('Envoi…'):'<button class="btn" data-a="said">J\'ai donné mon indice</button>'):hostBtn('force','Passer au suivant',1)||(V.me.alive?'':wait('Tu regardes la partie'))}</footer>`}
@@ -404,7 +421,7 @@ let peekT;
 const A={
   create,join,start,go,force,seen:()=>act('seen'),said:()=>act('said'),
   look(){readForm();me.av=(me.av+1+rnd(158))%160;save('uc-me',me);render()},
-  quit(){leave()},other(){readForm();code='';err='';setUrl(location.pathname+location.search);render()},menu(){menu=!menu;render()},lobby(){menu=false;toLobby()},drop,
+  bot:addBot,quit(){leave()},other(){readForm();code='';err='';setUrl(location.pathname+location.search);render()},menu(){menu=!menu;render()},lobby(){menu=false;toLobby()},drop,
   less(k){S.auto=false;if(S.cfg.u+S.cfg.w>1&&S.cfg[k]>0)S.cfg[k]--;sync()},
   more(k){S.auto=false;const o=k==='u'?'w':'u';if(S.cfg.u+S.cfg.w<maxInf(S.players.length))S.cfg[k]++;else if(S.cfg[o]>0){S.cfg[o]--;S.cfg[k]++}sync()},
   theme(t){const c=S.cfg.themes;S.cfg.themes=c.includes(t)?c.filter(x=>x!==t):[...c,t];sync()},

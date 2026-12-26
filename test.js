@@ -1,4 +1,4 @@
-// node test.js <partie|absent|salon> [chromium|webkit] [port] [adresse en ligne]   (voir README)
+// node test.js <partie|absent|salon|robots> [chromium|webkit] [port] [adresse en ligne]   (voir README)
 const fs=require('fs'),path=require('path'),http=require('http'),pw=require('playwright');
 const [,,mode='partie',eng='chromium',port='8898',live]=process.argv,P=+port,OUT=process.env.OUT||'.';
 const base=live||`http://127.0.0.1:${P}/`;
@@ -69,5 +69,17 @@ async function salon(){
  await click(h,'menu');await h.click('.score [data-a=drop]');await a.waitForSelector('text=retiré');await a.goto('about:blank');
  await join(a,code,'Léa');const vu='text=/Partie en cours|Classement/';await a.waitForSelector(vu);await a.waitForTimeout(4000);await a.waitForSelector(vu,{timeout:1000});ok('retiré puis revenu en spectateur',true);
 }
+async function robots(){
+ const h=await phone(0);await host(h);await click(h,'bot');await click(h,'bot');await h.waitForSelector('text=3 joueurs');await shot(h,'salon',{fullPage:true});
+ for(let m=1;m<4;m++){
+  await click(h,'start');await click(h,'peek');await click(h,'seen');
+  for(let g=0;g<150&&!/Classement/.test(await T(h));g++){
+   await h.waitForTimeout(200);for(const a of ['said','pick','vote','go'])if(await h.$(`[data-a=${a}]`)&&!(a==='pick'&&/A voté/.test(await T(h))))await h.click(`[data-a=${a}]`,{timeout:800}).catch(()=>{});
+   if(await h.$('#guess')){await h.fill('#guess','zzz');await click(h,'guess')}
+   if(m==2&&g==4){await h.reload();await h.waitForSelector('text=Manche 2')}
+  }
+  ok('manche '+m+' seul contre deux robots',/Classement/.test(await T(h)));
+ }
+}
 setTimeout(()=>{console.log('TROP LONG');process.exit(1)},live?110000:80000);
-(async()=>{br=await pw[eng].launch();await({partie,absent,salon})[mode]();console.log(errs.length?'ERREURS '+errs.join('\n'):'TOUT EST BON');process.exit(errs.length?1:0)})().catch(e=>{console.log('PLANTAGE',e.message,errs);process.exit(1)});
+(async()=>{br=await pw[eng].launch();await({partie,absent,salon,robots})[mode]();console.log(errs.length?'ERREURS '+errs.join('\n'):'TOUT EST BON');process.exit(errs.length?1:0)})().catch(e=>{console.log('PLANTAGE',e.message,errs);process.exit(1)});
